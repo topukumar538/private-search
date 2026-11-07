@@ -6,6 +6,7 @@ import httpx
 
 from app.models import SearchResult
 from app.services.deduplication import remove_duplicates
+from app.services.query_planner import plan_sources
 from app.services.ranking import rank_results
 from app.sources.base import SearchSource
 from app.sources.tavily import TavilySource
@@ -91,6 +92,9 @@ async def search_all(
     if cached is not None:
         logger.info("status=cache_hit")
         return {**cached, "cached": True}
+
+    # Send the search only to the sources likely to help.
+    sources = plan_sources(query, sources)
 
     responses = await asyncio.gather(
         *(run_source(source, query, client) for source in sources),
