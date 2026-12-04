@@ -1,79 +1,89 @@
-import time
-from collections import OrderedDict
+import hashlib
+import hmac
+import json
+import logging
+import os
+
+import redis.asyncio as redis
+from dotenv import load_dotenv
+from redis.exceptions import RedisError
+
+load_dotenv()
 
 CACHE_TTL_SECONDS = 300   # 5 minutes
-CACHE_MAX_ENTRIES = 500
-CACHE_CLEANUP_SECONDS = 300   # how often the app removes expired entries
+
+logger = logging.getLogger(__name__)
+
+
+def cache_secret() -> bytes:
+    secret = os.getenv("CACHE_SECRET")
+
+    if not secret:
+        raise RuntimeError("CACHE_SECRET is not set.")
+
+    return secret.encode()
+
+
+def make_key(query: str) -> str:
+    """'  Python   Asyncio ' and 'python asyncio' share one key.
+
+    The query is hashed, so Redis never stores the search text as a key.
+    """
+    normalized = " ".join(query.lower().split())
+    digest = hmac.new(cache_secret(), normalized.encode(), hashlib.sha256).hexdigest()
+    return f"search:{digest}"
+
+def redis_url() -> str:
+    url = os.getenv("REDIS_URL")
+
+    if not url:
+        raise RuntimeError("REDIS_URL is not set.")
+
+    return url
 
 
 class SearchCache:
-    """Recent search results, kept in memory only.
+    """Recent search results, kept in Redis.
 
-    - An entry expires `ttl_seconds` after its results were fetched.
-      Searching it again does not extend that time, so results stay fresh.
-    - When the cache is full, the entry used least recently is removed (LRU).
-    - remove_expired() is called on a schedule, so a query nobody repeats
-      does not stay in memory.
-
-    Nothing is written to disk, so everything is gone when the app restarts.
+    - Each entry expires CACHE_TTL_SECONDS after it was saved.
+      Searching again does not extend that time, so results stay fresh.
+    - When Redis is full, it removes the least recently used entries itself
+      (the allkeys-lru setting), so there is no size limit in this code.
     """
 
-    def __init__(self, ttl_seconds=CACHE_TTL_SECONDS, max_entries=CACHE_MAX_ENTRIES, clock=time.monotonic):
+    def __init__(self, client=None, ttl_seconds=CACHE_TTL_SECONDS):
+        self._client = client          # tests pass a fake Redis
         self.ttl_seconds = ttl_seconds
-        self.max_entries = max_entries
-        self.clock = clock          # tests pass a fake clock instead of waiting
-        self._entries = OrderedDict()   # key -> (expires_at, value), oldest first
 
-    @staticmethod
-    def make_key(query: str) -> str:
-        """'  Python   Asyncio ' and 'python asyncio' share one entry.
+    def client(self):
+        if self._client is None:
+            self._client = redis.from_url(redis_url(), decode_responses=True)
+        return self._client
 
-        Only used for matching. The query sent to providers is never changed.
-        """
-        return " ".join(query.lower().split())
+    async def get(self, query: str):
+        """The saved response for this query, or None."""
+        try:
+            text = await self.client().get(make_key(query))
+        except RedisError:
+            logger.warning("status=cache_error action=get")
+            return None              # Redis is down: act like a cache miss
 
-    def get(self, query: str):
-        key = self.make_key(query)
-        entry = self._entries.get(key)
-
-        if entry is None:
+        if text is None:
             return None
 
-        expires_at, value = entry
+        return json.loads(text)
 
-        if self.clock() >= expires_at:
-            del self._entries[key]
-            return None
+    async def has(self, query: str) -> bool:
+        """Is a fresh response saved for this query? Changes nothing."""
+        try:
+            return await self.client().exists(make_key(query)) == 1
+        except RedisError:
+            logger.warning("status=cache_error action=has")
+            return False
 
-        # Just used, so it's now the newest. Its expiry time does not change.
-        self._entries.move_to_end(key)
-        return value
-
-    def has(self, query: str) -> bool:
-        """Is a fresh answer stored for this query? Changes nothing."""
-        entry = self._entries.get(self.make_key(query))
-        return entry is not None and self.clock() < entry[0]
-
-    def set(self, query: str, value) -> None:
-        key = self.make_key(query)
-        self._entries[key] = (self.clock() + self.ttl_seconds, value)
-        self._entries.move_to_end(key)
-
-        if len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)   # remove the least recently used
-
-    def remove_expired(self) -> int:
-        """Delete every expired entry, even ones nobody asked for again.
-
-        Returns how many were removed. If everything is old, the cache ends empty.
-        """
-        now = self.clock()
-        expired = [key for key, (expires_at, _) in self._entries.items() if now >= expires_at]
-
-        for key in expired:
-            del self._entries[key]
-
-        return len(expired)
-
-    def __len__(self) -> int:
-        return len(self._entries)
+    async def set(self, query: str, value) -> None:
+        """Save a response for ttl_seconds. Saving it again restarts the time."""
+        try:
+            await self.client().set(make_key(query), json.dumps(value), ex=self.ttl_seconds)
+        except RedisError:
+            logger.warning("status=cache_error action=set")

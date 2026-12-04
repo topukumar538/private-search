@@ -48,7 +48,7 @@ flowchart LR
 | **Search providers see** | The search words, as typed, coming from this server's IP address |
 | **Kept from providers** | The user's IP address, cookies and browser details (user agent, language, referring page) |
 | **Server logs record** | Which providers answered, how fast, and error types. Never search words, error messages (which can contain URLs) or visitors' IP addresses (uvicorn's access log is turned off) |
-| **Recent searches in memory** | To answer repeats, complete results are kept in memory, never on disk, and never with who asked. Results are never served after 5 minutes, and a background task removes expired searches within about 10 minutes. A restart clears everything. |
+| **Recent searches in the cache** | To answer repeats, complete results are kept in a private Redis (Render Key Value, reachable only from the app), never with who asked. The key is a keyed hash of the search (HMAC with a secret), so Redis never holds the search text as a key; the cached results still show the topic. Each entry expires 5 minutes after it was saved and is never served after that. Render's free Key Value plan keeps nothing on disk. |
 | **Rate limiting** | Each visitor may make 10 new searches a minute; repeated searches answered from the cache don't count. The visitor's IP comes from Cloudflare's `CF-Connecting-IP` header (Render serves the app through Cloudflare). To count searches, a keyed hash of the IP (HMAC with a random secret that exists only in memory) is kept for about a minute; the IP itself is never stored, and nothing is logged. |
 | **Result links** | Tracking parameters (`utm_*`, `gclid`, `fbclid`) are removed, and no referrer is sent, so the site doesn't learn the visit came from here |
 | **The page itself** | No cookies, accounts or tracking scripts; nothing is loaded from another website |
@@ -72,7 +72,7 @@ Privacy claims are backed by tests, so a future change can't quietly break them:
 - **Async fan-out with graceful degradation:** `asyncio.gather` over all sources with per-source timeouts; partial results instead of total failure.
 - **Pluggable sources:** every provider implements one `SearchSource` interface, so adding a provider is one file plus tests.
 - **Validation at the boundary:** a frozen Pydantic `SearchResult` model rejects unsafe or malformed data before it reaches ranking or the browser.
-- **In-memory cache:** 5-minute expiry counted from when results were fetched, a 500-entry LRU limit, and an asyncio background task that removes expired searches. A repeated search is answered with no provider call, so providers see each repeated search only once.
+- **Shared Redis cache:** results are kept in Redis for 5 minutes, counted from when they were fetched, so they survive app restarts and redeploys. Keys are an HMAC of the normalized search. Redis expires entries itself and evicts the least recently used ones when full (`allkeys-lru`). If Redis is slow or down (0.5 s timeouts), searches still work, just without the cache. A repeated search is answered with no provider call, so providers see each repeated search only once.
 - **Circuit breaker per source:** after 3 failures in a row within 60 s, the source is skipped instantly instead of waiting for its timeout. After 30 s one trial request checks if it's back; if not, the wait doubles, up to 5 minutes.
 - **Per-visitor rate limiting:** 10 new searches a minute, counted with a keyed hash of the IP that lives only in memory. Over the limit, the API answers `429` with `Retry-After`, and every search response carries `X-RateLimit-Remaining`.
 - **One shared HTTP client** created in FastAPI's lifespan, with connection limits and timeouts tuned below the orchestrator's cap.
@@ -112,7 +112,8 @@ python loadtest/find_capacity.py                 # terminal 2
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env               # then fill in the two settings below
+cp .env.example .env               # then fill in the settings below
+docker run -d --name search-redis -p 6379:6379 valkey/valkey:8   # the cache
 uvicorn app.main:app --reload --no-access-log
 ```
 
@@ -122,15 +123,19 @@ Settings in `.env`:
 |---|---|---|
 | `TAVILY_API_KEY` | Tavily | Tavily is reported as failed; the other sources still answer |
 | `CONTACT_EMAIL` | Wikipedia's User-Agent, so Wikimedia can reach the operator | Wikipedia is reported as failed; the other sources still answer |
+| `REDIS_URL` | The cache (`redis://localhost:6379` locally, Render Key Value's internal URL in production) | Searches fail with a clear error: a missing setting is a mistake to fix, not something to hide |
+| `CACHE_SECRET` | Hashing cache keys (any long random string; use a different one in production) | Searches fail with a clear error |
 
-Open http://127.0.0.1:8000. Stack Overflow needs no setting, so the app works even with an empty `.env`.
+Open http://127.0.0.1:8000. Stack Overflow needs no setting. If Redis is set but not running, searches still work without the cache.
 
 With Docker:
 
 ```bash
 docker build -t private-search .
-docker run --rm -p 7860:7860 --env-file .env private-search
+docker run --rm -p 7860:7860 --env-file .env -e REDIS_URL=redis://host.docker.internal:6379 private-search
 ```
+
+(Inside the container, `localhost` is the container itself, so the app reaches Redis on your machine through `host.docker.internal`.)
 
 Then open http://127.0.0.1:7860.
 
@@ -141,15 +146,17 @@ pip install -r requirements-dev.txt
 python -m pytest -v
 ```
 
+Tests use `fakeredis`, so they need no Redis server.
+
 ## Project structure
 
 ```
 app/
-  main.py               API routes, rate limit, lifespan (HTTP client, cleaner)
+  main.py               API routes, rate limit, lifespan (HTTP client, rate-limit cleaner)
   models.py             SearchResult model and validation
   sources/              base.py (interface), tavily.py, wikipedia.py, stackexchange.py
-  services/             search.py (orchestrator), cache.py, circuit_breaker.py,
-                        rate_limiter.py, deduplication.py, ranking.py,
+  services/             search.py (orchestrator), cache.py (Redis), circuit_breaker.py,
+                        rate_limiter.py, query_planner.py, deduplication.py, ranking.py,
                         snippets.py, http_client.py, logging_config.py
   static/index.html     the frontend (no build step, no external assets)
 tests/                  unit and API tests with a fake network
@@ -165,11 +172,11 @@ docs/                   README screenshot
 - [x] Load test with automated capacity search
 - [x] Prove that no user-identifying headers reach providers (request-level tests)
 - [x] Stack Overflow source
-- [x] In-memory search cache with scheduled cleanup
+- [x] Search cache (in memory at first, now shared in Redis)
 - [x] Circuit breaker per source
 - [x] Per-visitor rate limiting (hashed IPs, memory only)
 - [ ] Per-source daily budgets (with Redis, so they survive restarts)
-- [ ] Query planner that sends each query only to the sources likely to help, limiting how much of the query stream any one provider sees
+- [x] Query planner that sends each query only to the sources likely to help, limiting how much of the query stream any one provider sees
 - [ ] Benchmark: result quality versus provider exposure
 - [ ] More sources: arXiv, GitHub
-- [ ] Request coalescing and a shared Redis cache (memory-only)
+- [ ] Request coalescing
