@@ -100,6 +100,7 @@ def test_cache_cleaner_removes_expired_searches_while_app_runs(monkeypatch):
 
 # ---------- rate limiting ----------
 
+
 def test_eleventh_search_in_a_minute_gets_429(client, monkeypatch):
     use_sources(monkeypatch, WorkingSource())
 

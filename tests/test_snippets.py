@@ -2,8 +2,8 @@ import pytest
 
 from app.services.snippets import MAX_SNIPPET_LENGTH, clean_snippet
 
-
 # ---------- normal cases ----------
+
 
 def test_short_plain_text_is_unchanged():
     assert clean_snippet("A cryptographic protocol.") == "A cryptographic protocol."

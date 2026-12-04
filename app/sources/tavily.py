@@ -49,7 +49,7 @@ class TavilySource(SearchSource):
                 continue
 
             content = item.get("content")
-            
+
             items.append({
                 "title": item.get("title"),
                 "url": item.get("url"),

@@ -5,16 +5,15 @@ import time
 import httpx
 
 from app.models import SearchResult
+from app.services.cache import SearchCache
+from app.services.circuit_breaker import CircuitBreaker, CircuitOpenError
 from app.services.deduplication import remove_duplicates
 from app.services.query_planner import plan_sources
 from app.services.ranking import rank_results
 from app.sources.base import SearchSource
+from app.sources.stackexchange import StackExchangeSource
 from app.sources.tavily import TavilySource
 from app.sources.wikipedia import WikipediaSource
-from app.sources.stackexchange import StackExchangeSource
-
-from app.services.cache import SearchCache
-from app.services.circuit_breaker import CircuitBreaker, CircuitOpenError
 
 # Recent complete answers, shared by every search. Memory only.
 cache = SearchCache()
@@ -77,6 +76,7 @@ async def run_source(
 
 def elapsed_ms(start: float) -> int:
     return round((time.perf_counter() - start) * 1000)
+
 
 async def search_all(
     query: str,

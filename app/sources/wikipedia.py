@@ -17,6 +17,9 @@ MAX_RESULTS = 5
 
 
 def user_agent() -> str:
+    """Wikimedia's User-Agent policy asks every app to say how to contact its
+    operator; requests without one are refused (HTTP 403). The address comes
+    from the environment, so it is never written in the code."""
     contact = os.getenv("CONTACT_EMAIL")
 
     if not contact:

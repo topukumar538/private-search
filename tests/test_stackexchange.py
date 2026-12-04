@@ -1,4 +1,5 @@
 import pytest
+
 from app.sources.stackexchange import StackExchangeSource
 
 
@@ -94,6 +95,7 @@ def test_missing_or_empty_items_returns_empty_list():
     assert source.parse({"items": []}) == []
 
 # ---------- search(): the network part ----------
+
 
 def test_sends_query_and_search_settings(network):
     network.respond({"items": []})

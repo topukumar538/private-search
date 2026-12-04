@@ -6,11 +6,11 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app.services import search as search_module
 from app.services.cache import CACHE_CLEANUP_SECONDS
 from app.services.http_client import create_http_client
 from app.services.logging_config import configure_logging
 from app.services.rate_limiter import RateLimiter, visitor_key
-from app.services import search as search_module
 from app.services.search import search_all
 
 configure_logging()

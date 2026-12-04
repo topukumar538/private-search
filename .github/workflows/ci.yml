@@ -33,6 +33,9 @@ jobs:
             pip install -r requirements.txt
           fi
 
+      - name: Check code style
+        run: ruff check .
+
       - name: Run tests
         run: python -m pytest -v
 

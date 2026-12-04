@@ -147,8 +147,8 @@ def save_table(results: list[dict], args) -> Path:
         f"Run: {args.label} (unique share {args.unique_share:.0%})",
         f"Target: p95 <= {args.p95_ms} ms and errors <= {args.max_failure_pct}%",
         "",
-        "| Users | Searches/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors | Cache hits | Partial | Breaker opens | Result |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Users | Searches/s | p50 (ms) | p95 (ms) | p99 (ms) | Errors "
+        "| Cache hits | Partial | Breaker opens | Result |",
     ]
 
     for r in sorted(results, key=lambda r: r["users"]):

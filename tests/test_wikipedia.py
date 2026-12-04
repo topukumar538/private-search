@@ -101,9 +101,6 @@ def test_invalid_json_raises(network):
         network.search(WikipediaSource())
 
 
-
-
-
 def test_missing_contact_raises_before_sending(network, monkeypatch):
     monkeypatch.delenv("CONTACT_EMAIL")
 

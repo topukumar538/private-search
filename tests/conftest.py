@@ -2,10 +2,12 @@ import asyncio
 
 import httpx
 import pytest
+
+from app import main as main_module
 from app.services import search as search_module
 from app.services.cache import SearchCache
-from app import main as main_module
 from app.services.rate_limiter import RateLimiter
+
 
 class FakeNetwork:
     """Stands in for the internet: records requests, returns a set response."""
@@ -42,10 +44,12 @@ class FakeNetwork:
 def network():
     return FakeNetwork()
 
+
 @pytest.fixture(autouse=True)
 def contact_email(monkeypatch):
     """Every test runs with a fake operator contact, never the real one."""
     monkeypatch.setenv("CONTACT_EMAIL", "test@example.com")
+
 
 @pytest.fixture(autouse=True)
 def empty_cache(monkeypatch):
@@ -53,6 +57,7 @@ def empty_cache(monkeypatch):
     so tests never share results or failures."""
     monkeypatch.setattr(search_module, "cache", SearchCache())
     monkeypatch.setattr(search_module, "breakers", {})
+
 
 @pytest.fixture(autouse=True)
 def fresh_rate_limiter(monkeypatch):

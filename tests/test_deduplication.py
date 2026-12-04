@@ -2,6 +2,7 @@ import pytest
 
 from app.services.deduplication import normalize_url, remove_duplicates, remove_tracking_parameters
 
+
 def make_result(url, source="tavily", rank=1):
     return {"title": "Example", "url": url, "source": source, "rank": rank}
 

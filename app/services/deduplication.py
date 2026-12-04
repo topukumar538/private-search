@@ -1,7 +1,6 @@
 import re
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
-
 TRACKING_PARAMETERS = {
     "utm_source",
     "utm_medium",

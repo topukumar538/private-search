@@ -8,7 +8,7 @@ The rules are simple and explainable on purpose:
     - Tavily (general web search) is always asked: it is the safety net.
     - Stack Overflow is asked only for programming searches.
     - Wikipedia is skipped for programming searches, unless the search asks
-      what something is ("what is a hash map"), where an article helps.
+    what something is ("what is docker"), where an article helps.
     - A one-word search is ambiguous ("python": the snake or the language?),
       so it goes to every source.
 

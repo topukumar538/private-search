@@ -207,8 +207,9 @@ def test_open_breaker_for_one_source_does_not_affect_others():
 # ---------- query planner ----------
 
 def test_general_search_is_not_sent_to_stack_overflow():
-    tavily, wikipedia, stackoverflow = counting_source("tavily"), counting_source("wikipedia"), counting_source("stackoverflow")
-
+    tavily = counting_source("tavily")
+    wikipedia = counting_source("wikipedia")
+    stackoverflow = counting_source("stackoverflow")
     response = search("history of bangladesh", [tavily, wikipedia, stackoverflow])
 
     assert stackoverflow.queries == []
@@ -216,8 +217,9 @@ def test_general_search_is_not_sent_to_stack_overflow():
 
 
 def test_programming_search_is_not_sent_to_wikipedia():
-    tavily, wikipedia, stackoverflow = counting_source("tavily"), counting_source("wikipedia"), counting_source("stackoverflow")
-
+    tavily = counting_source("tavily")
+    wikipedia = counting_source("wikipedia")
+    stackoverflow = counting_source("stackoverflow")
     response = search("python asyncio timeout error", [tavily, wikipedia, stackoverflow])
 
     assert wikipedia.queries == []
