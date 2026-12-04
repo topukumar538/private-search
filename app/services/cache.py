@@ -33,6 +33,7 @@ def make_key(query: str) -> str:
     digest = hmac.new(cache_secret(), normalized.encode(), hashlib.sha256).hexdigest()
     return f"search:{digest}"
 
+
 def redis_url() -> str:
     url = os.getenv("REDIS_URL")
 
@@ -55,15 +56,15 @@ class SearchCache:
         self._client = client          # tests pass a fake Redis
         self.ttl_seconds = ttl_seconds
 
-        def client(self):
-            if self._client is None:
-                self._client = redis.from_url(
-                    redis_url(),
-                    decode_responses=True,
-                    socket_connect_timeout=0.5,   # give up connecting after 0.5 s
-                    socket_timeout=0.5,           # give up waiting for an answer after 0.5 s
-                )
-            return self._client
+    def client(self):
+        if self._client is None:
+            self._client = redis.from_url(
+                redis_url(),
+                decode_responses=True,
+                socket_connect_timeout=0.5,   # give up connecting after 0.5 s
+                socket_timeout=0.5,           # give up waiting for an answer after 0.5 s
+            )
+        return self._client
 
     async def get(self, query: str):
         """The saved response for this query, or None."""
