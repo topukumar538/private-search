@@ -7,7 +7,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app.services import search as search_module
-from app.services.cache import CACHE_CLEANUP_SECONDS
 from app.services.http_client import create_http_client
 from app.services.logging_config import configure_logging
 from app.services.rate_limiter import RateLimiter, visitor_key
@@ -20,13 +19,18 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Searches per visitor per minute, shared by every request. Memory only.
 rate_limiter = RateLimiter()
 
+# How often finished rate-limit windows are removed from memory.
+CLEANUP_SECONDS = 300
 
-async def clean_cache_forever():
-    """Every few minutes, remove expired searches and finished
-    rate-limit windows from memory, including ones nobody uses again."""
+
+async def clean_rate_limiter_forever():
+    """Every few minutes, remove finished rate-limit windows from memory,
+    including ones from visitors who never come back.
+
+    The search cache needs no cleaning here: Redis deletes expired
+    entries by itself."""
     while True:
-        await asyncio.sleep(CACHE_CLEANUP_SECONDS)
-        search_module.cache.remove_expired()
+        await asyncio.sleep(CLEANUP_SECONDS)
         rate_limiter.remove_expired()
 
 
@@ -36,7 +40,7 @@ async def lifespan(app: FastAPI):
     # closed at shutdown, shared by every search.
     async with create_http_client() as client:
         app.state.http_client = client
-        cleaner = asyncio.create_task(clean_cache_forever())
+        cleaner = asyncio.create_task(clean_rate_limiter_forever())
 
         try:
             yield
@@ -102,7 +106,7 @@ async def search(body: SearchRequest, request: Request, response: Response):
     # Only searches that will reach the providers count towards the limit.
     # A repeated search answered from the cache costs the providers nothing.
     wait = 0
-    if not search_module.cache.has(body.query):
+    if not await search_module.cache.has(body.query):
         wait = rate_limiter.check(key)
 
     # Standard headers that tell the browser where it stands, without any IP.

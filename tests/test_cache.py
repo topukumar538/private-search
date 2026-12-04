@@ -1,166 +1,197 @@
-from app.services.cache import SearchCache
+import asyncio
+import logging
+
+import fakeredis
+import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
+
+from app.services.cache import SearchCache, make_key
 
 
-class FakeClock:
-    """A clock the test controls, so nobody waits 5 real minutes."""
-
-    def __init__(self):
-        self.now = 0.0
-
-    def __call__(self):
-        return self.now
+def new_cache():
+    """A cache backed by a fake Redis kept in memory: no server needed."""
+    fake_redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+    return SearchCache(client=fake_redis), fake_redis
 
 
-def make_cache(ttl_seconds=300, max_entries=500):
-    clock = FakeClock()
-    return SearchCache(ttl_seconds=ttl_seconds, max_entries=max_entries, clock=clock), clock
+def run(coroutine):
+    return asyncio.run(coroutine)
 
 
-# ---------- hits and misses ----------
+# ---------- saving and reading ----------
 
-def test_stored_results_are_returned():
-    cache, _ = make_cache()
+def test_saved_response_can_be_read_back():
+    cache, _ = new_cache()
 
-    cache.set("python asyncio", {"results": ["a"]})
+    async def steps():
+        await cache.set("python asyncio", {"results": ["a"]})
+        return await cache.get("python asyncio")
 
-    assert cache.get("python asyncio") == {"results": ["a"]}
+    assert run(steps()) == {"results": ["a"]}
 
 
-def test_unknown_query_is_a_miss():
-    cache, _ = make_cache()
+def test_query_never_saved_is_a_miss():
+    cache, _ = new_cache()
 
-    assert cache.get("never searched") is None
+    assert run(cache.get("never searched")) is None
 
 
 def test_case_and_extra_spaces_share_one_entry():
-    cache, _ = make_cache()
+    cache, _ = new_cache()
 
-    cache.set("Python Asyncio", {"results": ["a"]})
+    async def steps():
+        await cache.set("Python Asyncio", {"results": ["a"]})
+        return await cache.get("  python   asyncio ")
 
-    assert cache.get("  python   asyncio ") == {"results": ["a"]}
-    assert len(cache) == 1
-
-
-def test_different_queries_do_not_mix():
-    cache, _ = make_cache()
-
-    cache.set("python", {"results": ["snake"]})
-
-    assert cache.get("python asyncio") is None
+    assert run(steps()) == {"results": ["a"]}
 
 
-def test_has_is_true_only_for_fresh_entries():
-    cache, clock = make_cache(ttl_seconds=300)
-    cache.set("python", {"results": ["a"]})
+def test_different_query_is_a_miss():
+    cache, _ = new_cache()
 
-    assert cache.has("Python") is True
-    assert cache.has("rust") is False
+    async def steps():
+        await cache.set("python", {"results": ["snake"]})
+        return await cache.get("python asyncio")
 
-    clock.now = 300
+    assert run(steps()) is None
 
-    assert cache.has("python") is False
+
+def test_has_tells_whether_a_response_is_saved():
+    cache, _ = new_cache()
+
+    async def steps():
+        await cache.set("python", {"results": ["a"]})
+        return await cache.has("Python"), await cache.has("rust")
+
+    assert run(steps()) == (True, False)
+
+
+# ---------- the key ----------
+
+def test_key_is_a_hash_not_the_search_text():
+    key = make_key("my private search")
+
+    assert key.startswith("search:")
+    assert len(key) == len("search:") + 64          # a full SHA-256 hex digest
+    assert "private" not in key
+
+
+def test_redis_never_stores_the_search_text_as_a_key():
+    cache, fake_redis = new_cache()
+
+    async def steps():
+        await cache.set("my private search", {"results": []})
+        return await fake_redis.keys("*")
+
+    keys = run(steps())
+
+    assert keys == [make_key("my private search")]
+    assert all("private" not in key for key in keys)
+
+
+def test_a_different_secret_gives_a_different_key(monkeypatch):
+    first = make_key("python")
+    monkeypatch.setenv("CACHE_SECRET", "another-secret")
+
+    assert make_key("python") != first
 
 
 # ---------- expiry ----------
 
-def test_entry_is_kept_until_it_expires():
-    cache, clock = make_cache(ttl_seconds=300)
-    cache.set("python", {"results": ["a"]})
+def test_entry_expires_after_ttl_seconds():
+    cache, fake_redis = new_cache()
 
-    clock.now = 299
+    async def steps():
+        await cache.set("python", {"results": ["a"]})
+        return await fake_redis.ttl(make_key("python"))
 
-    assert cache.get("python") == {"results": ["a"]}
-
-
-def test_entry_expires_after_ttl_and_is_removed():
-    cache, clock = make_cache(ttl_seconds=300)
-    cache.set("python", {"results": ["a"]})
-
-    clock.now = 300
-
-    assert cache.get("python") is None
-    assert len(cache) == 0
+    assert run(steps()) == 300
 
 
-def test_setting_again_restarts_the_timer():
-    cache, clock = make_cache(ttl_seconds=300)
-    cache.set("python", {"results": ["old"]})
+def test_reading_an_entry_does_not_extend_its_time():
+    cache, fake_redis = new_cache()
+    key = make_key("python")
 
-    clock.now = 200
-    cache.set("python", {"results": ["new"]})
-    clock.now = 400
+    async def steps():
+        await cache.set("python", {"results": ["a"]})
+        await fake_redis.expire(key, 10)          # pretend 290 seconds have passed
+        await cache.get("python")                 # a re-search
+        return await fake_redis.ttl(key)
 
-    assert cache.get("python") == {"results": ["new"]}
-
-
-def test_searching_again_does_not_extend_the_time():
-    cache, clock = make_cache(ttl_seconds=300)
-    cache.set("python", {"results": ["a"]})
-
-    clock.now = 200
-    cache.get("python")          # a re-search
-    clock.now = 300
-
-    assert cache.get("python") is None
+    assert run(steps()) == 10
 
 
-# ---------- scheduled cleanup ----------
+def test_saving_again_restarts_the_time_with_the_new_response():
+    cache, fake_redis = new_cache()
+    key = make_key("python")
 
-def test_remove_expired_removes_only_old_entries():
-    cache, clock = make_cache(ttl_seconds=300)
-    cache.set("old", 1)
-    clock.now = 200
-    cache.set("new", 2)
+    async def steps():
+        await cache.set("python", {"results": ["old"]})
+        await fake_redis.expire(key, 10)
+        await cache.set("python", {"results": ["new"]})
+        return await fake_redis.ttl(key), await cache.get("python")
 
-    clock.now = 300
-    removed = cache.remove_expired()
-
-    assert removed == 1
-    assert len(cache) == 1
-    assert cache.get("new") == 2
+    assert run(steps()) == (300, {"results": ["new"]})
 
 
-def test_remove_expired_can_empty_the_whole_cache():
-    cache, clock = make_cache(ttl_seconds=300)
-    cache.set("a", 1)
-    cache.set("b", 2)
+def test_expired_entry_is_a_miss():
+    cache, fake_redis = new_cache()
 
-    clock.now = 300
+    async def steps():
+        await cache.set("python", {"results": ["a"]})
+        await fake_redis.delete(make_key("python"))   # what Redis does at expiry
+        return await cache.get("python"), await cache.has("python")
 
-    assert cache.remove_expired() == 2
-    assert len(cache) == 0
-
-
-def test_remove_expired_on_fresh_cache_removes_nothing():
-    cache, _ = make_cache()
-    cache.set("a", 1)
-
-    assert cache.remove_expired() == 0
-    assert len(cache) == 1
+    assert run(steps()) == (None, False)
 
 
-# ---------- size limit (LRU) ----------
+# ---------- when Redis is down ----------
 
-def test_oldest_entry_is_removed_when_full():
-    cache, _ = make_cache(max_entries=2)
+class BrokenRedis:
+    """A Redis that cannot be reached."""
 
-    cache.set("a", 1)
-    cache.set("b", 2)
-    cache.set("c", 3)
+    async def get(self, key):
+        raise RedisConnectionError("down")
 
-    assert cache.get("a") is None
-    assert cache.get("b") == 2
-    assert cache.get("c") == 3
-    assert len(cache) == 2
+    async def exists(self, key):
+        raise RedisConnectionError("down")
+
+    async def set(self, key, value, ex=None):
+        raise RedisConnectionError("down")
 
 
-def test_recently_used_entry_is_kept_when_full():
-    cache, _ = make_cache(max_entries=2)
+def test_redis_down_acts_like_an_empty_cache_and_never_crashes():
+    cache = SearchCache(client=BrokenRedis())
 
-    cache.set("a", 1)
-    cache.set("b", 2)
-    cache.get("a")          # a is now the most recently used
-    cache.set("c", 3)
+    async def steps():
+        await cache.set("python", {"results": ["a"]})     # must not raise
+        return await cache.get("python"), await cache.has("python")
 
-    assert cache.get("a") == 1
-    assert cache.get("b") is None
+    assert run(steps()) == (None, False)
+
+
+def test_redis_errors_are_logged_without_the_search(caplog):
+    cache = SearchCache(client=BrokenRedis())
+
+    with caplog.at_level(logging.WARNING):
+        run(cache.get("my private search"))
+
+    assert "status=cache_error" in caplog.text
+    assert "private" not in caplog.text
+
+
+# ---------- missing settings ----------
+
+def test_missing_secret_is_an_error_not_a_silent_miss(monkeypatch):
+    cache, _ = new_cache()
+    monkeypatch.delenv("CACHE_SECRET")
+
+    with pytest.raises(RuntimeError, match="CACHE_SECRET"):
+        run(cache.get("python"))
+
+
+def test_missing_redis_url_is_an_error(monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    with pytest.raises(RuntimeError, match="REDIS_URL"):
+        SearchCache().client()

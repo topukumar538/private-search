@@ -1,5 +1,6 @@
 import asyncio
 
+import fakeredis
 import httpx
 import pytest
 
@@ -52,10 +53,19 @@ def contact_email(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def cache_secret(monkeypatch):
+    """Every test hashes cache keys with a fake secret, never the real one."""
+    monkeypatch.setenv("CACHE_SECRET", "test-secret")
+
+
+@pytest.fixture(autouse=True)
 def empty_cache(monkeypatch):
     """Every test starts with an empty cache and closed circuit breakers,
-    so tests never share results or failures."""
-    monkeypatch.setattr(search_module, "cache", SearchCache())
+    so tests never share results or failures.
+
+    The cache uses a fake Redis kept in memory, so tests need no Redis server."""
+    fake_redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+    monkeypatch.setattr(search_module, "cache", SearchCache(client=fake_redis))
     monkeypatch.setattr(search_module, "breakers", {})
 
 
