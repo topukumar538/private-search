@@ -87,8 +87,8 @@ async def search_all(
     if sources is None:
         sources = SOURCES
 
-    # A recent identical search: answer from the cache, ask no provider.
-    cached = await cache.get(query)
+    # A recent identical search: answer from memory, ask no provider.
+    cached = cache.get(query)
     if cached is not None:
         logger.info("status=cache_hit")
         return {**cached, "cached": True}
@@ -130,6 +130,6 @@ async def search_all(
     # Only complete answers are kept: one failed source must not be
     # missing from everyone's results for the next 5 minutes.
     if not failed_sources:
-        await cache.set(query, response)
+        cache.set(query, response)
 
     return {**response, "cached": False}
